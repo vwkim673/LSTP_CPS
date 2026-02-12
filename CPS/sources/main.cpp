@@ -36,6 +36,7 @@
 #include <queue>
 #include <ctime>
 #include <iomanip>
+#include <Shlwapi.h>
 
 #ifndef _WINDOW_SOCKET
 #define _WINDOW_SOCKET
@@ -126,6 +127,7 @@
 
 #pragma comment(lib, "Dbghelp.lib")
 #include <DbgHelp.h>
+#pragma comment(lib, "Shlwapi.lib")
 
 #define DEFAULT_RECVLEN 50
 #define DEFAULT_SENDLEN 50
@@ -138,7 +140,7 @@ namespace fs = std::filesystem;
 *	Added CLPS OK (chassis-container separation detection logic)
 */
 
-const std::string program_version = "1.4";
+const std::string program_version = "1.4R1";
 
 struct bbx
 {
@@ -271,6 +273,15 @@ std::vector<std::string> DEBUG_IMG_FILES;
 std::vector<std::string> DEBUG_PLY_FILES;
 int DEBUG_CURRENT_INDEX = 0;
 int DEBUG_MAX_INDEX = 0;
+
+void redirect_stderr_to_file(const char* path)
+{
+	FILE* fp = nullptr;
+	// append 모드: a
+	freopen_s(&fp, path, "a", stderr);
+	// 필요하면 stdout도:
+	// freopen_s(&fp, "C:\\logs\\yourapp.out.txt", "a", stdout);
+}
 
 LONG WINAPI MyUnhandledExceptionFilter(EXCEPTION_POINTERS* ExceptionInfo) {
 	HANDLE hFile = CreateFile(L"crash.dmp", GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -507,12 +518,12 @@ void logWriterThread() {
 		}
 		catch (std::exception& ex)
 		{
-			std::cout << "Error in log thread : " << std::string(ex.what());
+			std::cerr << "Error in log thread : " << std::string(ex.what());
 			//return false;
 		}
 		catch (...)
 		{
-			std::cout << "Unknown error in log thread";
+			std::cerr << "Unknown error in log thread";
 			//return false;
 		}
 	}
@@ -542,7 +553,7 @@ void logMessage(const std::string& message) {
 			std::lock_guard<std::mutex> lock(queueMutex);
 			logQueue.push(ss.str());
 		}
-		printf((ss.str() + "\n").c_str());
+		//printf((ss.str() + "\n").c_str());
 		cvLog.notify_one();
 	}
 	catch (std::exception& ex)
@@ -696,7 +707,7 @@ auto parseAppName(string path) -> bool
 	}
 	catch (std::exception& ex)
 	{
-		std::cout << "Error in parsing INI file : " << std::string(ex.what());
+		std::cerr << "Error in parsing INI file : " << std::string(ex.what()) << std::endl;
 		return false;
 	}
 }
@@ -2899,14 +2910,15 @@ int CPS_ProcessFrame_20260202(pcl::PointCloud<pcl::PointXYZ>::Ptr input, bool is
 
 
 //CPS Thread
-void CPS_Processing_Thread(int LaneNumber)
+void CPS_Processing_Thread(const int LaneNumber)
 {
+	auto logHeader = "[CPS-L" + std::to_string(LaneNumber) + "] ";
 	try
 	{
-		logMessage("CPS Processing -- Thread " + std::to_string(LaneNumber) + " Activated");
+		logMessage(logHeader + "CPS Processing -- Thread " + std::to_string(LaneNumber) + " Activated");
 
 		int procIndex = LaneNumber - 1;
-		if (procIndex < 0) { logMessage("Wrong Proc Number!"); return; }
+		if (procIndex < 0) { logMessage(logHeader + "Wrong Proc Number!"); return; }
 
 		while (cps_running[procIndex].load())
 		{
@@ -2917,11 +2929,11 @@ void CPS_Processing_Thread(int LaneNumber)
 
 			if (res)
 			{
-				logMessage("Enabled CPS Processing -- Thread " + std::to_string(LaneNumber));
-				logMessage("Assigned Lane: " + std::to_string(LaneNumber));
+				logMessage(logHeader + "Enabled CPS Processing -- Thread " + std::to_string(LaneNumber));
+				logMessage(logHeader + "Assigned Lane: " + std::to_string(LaneNumber));
 
-				RDMessage("Enabled CPS Processing -- Thread " + std::to_string(LaneNumber), LaneNumber);
-				RDMessage("Assigned Lane: " + std::to_string(LaneNumber), LaneNumber);
+				RDMessage(logHeader + "Enabled CPS Processing -- Thread " + std::to_string(LaneNumber), LaneNumber);
+				RDMessage(logHeader + "Assigned Lane: " + std::to_string(LaneNumber), LaneNumber);
 
 				isRunning[procIndex] = true;
 				CPS_Lane_Enabled[procIndex] = true;
@@ -2963,30 +2975,30 @@ void CPS_Processing_Thread(int LaneNumber)
 					//Connect to sensor
 					if (!visionaryControl[procIndex].open(VisionaryControl::ProtocolType::COLA_2, deviceIpAddr, 3000/*ms*/))
 					{
-						logMessage("Failed to open control connection to device.");
+						logMessage(logHeader + "Failed to open control connection to device.");
 					}
 					else
 					{
-						logMessage("Control stream opened.");
+						logMessage(logHeader + "Control stream opened.");
 						controlConnected[procIndex] = true;
 						//-----------------------------------------------
 						// read Device Ident
-						logMessage("DeviceIdent: " + visionaryControl[procIndex].getDeviceIdent());
+						logMessage(logHeader + "DeviceIdent: " + visionaryControl[procIndex].getDeviceIdent());
 						if (!visionaryControl[procIndex].logout())
 						{
-							logMessage("Failed to logout");
+							logMessage(logHeader + "Failed to logout");
 						}
 
 						if (!dataStream[procIndex].open(deviceIpAddr, htons(deviceBlobCtrlPort)))
 						{
-							logMessage("Failed to open data stream connection to device.");
+							logMessage(logHeader + "Failed to open data stream connection to device.");
 						}
 						else
 						{
 							dataConnected[procIndex] = true;
 							visionaryControl[procIndex].stopAcquisition();
 
-							logMessage("Data Stream opened.");
+							logMessage(logHeader + "Data Stream opened.");
 
 						}
 					}
@@ -2994,7 +3006,7 @@ void CPS_Processing_Thread(int LaneNumber)
 					//check for sensor connections -- fault if needed.
 					if (!controlConnected[procIndex] || !dataConnected[procIndex])
 					{
-						logMessage("Failed to connect to sensor for Lane: " + std::to_string(LaneNumber) + " at ip: " + deviceIpAddr);
+						logMessage(logHeader + "Failed to connect to sensor for Lane: " + std::to_string(LaneNumber) + " at ip: " + deviceIpAddr);
 
 						CPS_Lane_Fault[LaneNumber - 1] = -10001;
 						CPS_Lane_RD[LaneNumber - 1] = -10001;
@@ -3047,6 +3059,13 @@ void CPS_Processing_Thread(int LaneNumber)
 
 					auto lastSaveData = std::chrono::system_clock::now();
 
+					logMessage(logHeader + "CPS Lane " + std::to_string(LaneNumber) + " Ready for CPS Processing.");
+					bool getFrameTimeout = false;
+
+					//Trying to reconnect here.
+					int failCount = 0;
+					int ReconnectAttempt = 50;
+
 					while (true)
 					{
 						if (!CPS_Lane_Enable[procIndex]) break;
@@ -3063,7 +3082,7 @@ void CPS_Processing_Thread(int LaneNumber)
 						}
 						if (CPS_Lane_End_Signal[procIndex])
 						{
-							logMessage("CPS Lane " + std::to_string(LaneNumber) + " Marked as Ended. Stopping CPS process.");
+							logMessage(logHeader + "CPS Lane " + std::to_string(LaneNumber) + " Marked as Ended. Stopping CPS process.");
 							CPS_Lane_Completed[procIndex] = true;
 							clear_proc_status(LaneNumber);
 							break;
@@ -3072,14 +3091,19 @@ void CPS_Processing_Thread(int LaneNumber)
 						//1min -> 10min.
 						if (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now() - procStarted_time).count() > 600000)
 						{
-							logMessage("CPS Lane " + std::to_string(LaneNumber) + " Running past 1 Minute. Stopping CPS process.");
+							logMessage(logHeader + "CPS Lane " + std::to_string(LaneNumber) + " Running past 1 Minute. Stopping CPS process.");
 							CPS_Lane_Completed[procIndex] = true;
 							clear_proc_status(LaneNumber);
 							break;
 						}
 
-						
 						auto waitDur_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now() - last_frame_get_time).count();
+						if (waitDur_ms > 1000 && !getFrameTimeout)
+						{
+							logMessage(logHeader + " 1Sec+ Frame get delayed!");
+							getFrameTimeout = true;
+						}
+
 						if (waitDur_ms > 150)
 						{
 							bool stepComplete = visionaryControl[procIndex].stepAcquisition();
@@ -3089,32 +3113,47 @@ void CPS_Processing_Thread(int LaneNumber)
 								{
 									blnGetNewFrame = true;
 									last_frame_get_time = std::chrono::system_clock::now();
+									getFrameTimeout = false;
 
 									{
 										//-----------------------------------------------
 										// Convert data to a point cloud
-										std::vector<PointXYZ> pointCloud;
-										pDataHandler[procIndex]->generatePointCloud(pointCloud);
-										pDataHandler[procIndex]->transformPointCloud(pointCloud);
 
-										auto intensityMap = pDataHandler[procIndex]->getIntensityMap();
-
-										auto iW = pDataHandler[procIndex]->getWidth();
-										auto iH = pDataHandler[procIndex]->getHeight();
-										auto gImg = cv::Mat(pDataHandler[procIndex]->getHeight(), pDataHandler[procIndex]->getWidth(), CV_16UC1, intensityMap.data());
-										cv::Mat im3; // I want im3 to be the CV_16UC1 of im2
-										gImg.convertTo(im3, CV_8UC1);
-
+										pcl::PointCloud<pcl::PointXYZ>::Ptr pclPointCloud(new pcl::PointCloud<pcl::PointXYZ>);
 										cv::Mat grayToClr;
-										cv::cvtColor(im3, grayToClr, cv::COLOR_GRAY2BGR);
 
-										auto pclPointCloud = makePCL_PointCloud(pointCloud);
-										if (pclPointCloud == NULL)
+										try
 										{
-											logMessage("[TMini-Data-Stream] Failed to create PCL Point Cloud from data handler. -- nullptr!");
-											continue;
+											std::vector<PointXYZ> pointCloud;
+											pDataHandler[procIndex]->generatePointCloud(pointCloud);
+											pDataHandler[procIndex]->transformPointCloud(pointCloud);
+
+											auto intensityMap = pDataHandler[procIndex]->getIntensityMap();
+
+											auto iW = pDataHandler[procIndex]->getWidth();
+											auto iH = pDataHandler[procIndex]->getHeight();
+											auto gImg = cv::Mat(pDataHandler[procIndex]->getHeight(), pDataHandler[procIndex]->getWidth(), CV_16UC1, intensityMap.data());
+											cv::Mat im3; // I want im3 to be the CV_16UC1 of im2
+											gImg.convertTo(im3, CV_8UC1);
+
+											cv::cvtColor(im3, grayToClr, cv::COLOR_GRAY2BGR);
+
+											auto pclPointCloud = makePCL_PointCloud(pointCloud);
+											if (pclPointCloud == NULL)
+											{
+												logMessage(logHeader + "[TMini-Data-Stream] Failed to create PCL Point Cloud from data handler. -- nullptr!");
+												continue;
+											}
+											//auto savePointCloud = savePointCloudInMeters(pclPointCloud);
 										}
-										//auto savePointCloud = savePointCloudInMeters(pclPointCloud);
+										catch (const std::exception& e)
+										{
+											std::cerr << logHeader << "Failed to make data from sensor: " << e.what() << std::endl;
+										}
+										catch (...)
+										{
+											std::cerr << logHeader << "Unknown Error from making data from sensor" << std::endl;
+										}
 
 										pcl::PointXYZ refChassisPosition(0, 0, 0);
 										int chassisPos = CPS_ProcessFrame_20260202(pclPointCloud, isLeftSensor, refChassisPosition, std::string(""), LaneNumber);
@@ -3135,7 +3174,7 @@ void CPS_Processing_Thread(int LaneNumber)
 										}
 										*/
 										CPS_Lane_RD[LaneNumber - 1] = chassisPos;// -TARGET_STOP_POSITION_MM;
-										RDMessage("[CPS-Lane: " + std::to_string(LaneNumber) + "] Chassis Position(MinZ) : " + std::to_string(chassisPos) + " mm" + " , RD: " + std::to_string(CPS_Lane_RD[LaneNumber- 1]), LaneNumber, true);
+										RDMessage(logHeader + "[CPS-Lane: " + std::to_string(LaneNumber) + "] Chassis Position(MinZ) : " + std::to_string(chassisPos) + " mm" + " , RD: " + std::to_string(CPS_Lane_RD[LaneNumber- 1]), LaneNumber, true);
 										
 										invalid_frame_save_trigger = false;
 										if (chassisPos != 10000)
@@ -3152,14 +3191,14 @@ void CPS_Processing_Thread(int LaneNumber)
 											if (ChassisStopCounter < 15) ChassisStopCounter++;
 											if (ChassisStopCounter >= 15 && !ChassisStopped)
 											{
-												RDMessage("[CPS-Lane: " + std::to_string(LaneNumber) + "] Chassis Stopped at: " + std::to_string(chassisPos) + "mm", LaneNumber, true);
+												RDMessage(logHeader + "[CPS-Lane: " + std::to_string(LaneNumber) + "] Chassis Stopped at: " + std::to_string(chassisPos) + "mm", LaneNumber, true);
 												ChassisStopped = true;
 											}
 										}
 										else if (abs(chassisPos - LastRD) > 200 && ChassisStopped)
 										{
 											//Chassis moving
-											RDMessage("[CPS-Lane: " + std::to_string(LaneNumber) + "] Chassis Moving!", LaneNumber, true);
+											RDMessage(logHeader + "[CPS-Lane: " + std::to_string(LaneNumber) + "] Chassis Moving!", LaneNumber, true);
 											ChassisStopCounter = 0;
 											ChassisStopped = false;
 										}
@@ -3171,7 +3210,7 @@ void CPS_Processing_Thread(int LaneNumber)
 											if (flicker_count <= flicker_limit) flicker_count++;
 											if (flicker_count >= flicker_limit) saveEnable = true;
 
-											RDMessage("[CPS-Lane: " + std::to_string(LaneNumber) + "] Flicker Save - Current RD: " + std::to_string(chassisPos) + "mm" + " , Previous RD: " + std::to_string(LastRD), LaneNumber, true);
+											RDMessage(logHeader + "[CPS-Lane: " + std::to_string(LaneNumber) + "] Flicker Save - Current RD: " + std::to_string(chassisPos) + "mm" + " , Previous RD: " + std::to_string(LastRD), LaneNumber, true);
 
 											//saveEnable = true;
 										}
@@ -3314,9 +3353,26 @@ void CPS_Processing_Thread(int LaneNumber)
 
 									}
 								}
+								else
+								{
+									int errorCode = dataStream[procIndex].getLastError();
+									logMessage(logHeader + "Failed to retrieve getNextFrame(): " + std::to_string(errorCode));
+
+									failCount++;
+									if (failCount >= ReconnectAttempt)
+									{
+										logMessage(logHeader + "Attempting to reconnect to the sensor!");
+										//disconnect here.
+										break;
+									}
+								}
+							}
+							else
+							{
+								logMessage(logHeader + "Failed to perform stepAcquisition()");
 							}
 
-							std::this_thread::sleep_for(std::chrono::milliseconds(1));
+							std::this_thread::sleep_for(std::chrono::milliseconds(100));
 						}
 						else
 						{
@@ -3329,7 +3385,7 @@ void CPS_Processing_Thread(int LaneNumber)
 					visionaryControl[procIndex].close();
 					dataStream[procIndex].close();
 
-					logMessage("Disconnected from current sensor");
+					logMessage(logHeader + "Disconnected from current sensor");
 
 					this_thread::sleep_for(std::chrono::milliseconds(50));
 				}
@@ -3345,11 +3401,11 @@ void CPS_Processing_Thread(int LaneNumber)
 	}
 	catch (std::exception& ex)
 	{
-		logMessage("[CPS-Processing] " + std::string(ex.what()));
+		std::cerr << logHeader << "[CPS-Processing] " << std::string(ex.what()) << std::endl;
 	}
 	catch (...)
 	{
-		logMessage("[CPS-Processing] Unknown Exception!");
+		std::cerr << logHeader << "[CPS-Processing] Unknown Exception!" << std::endl;
 	}
 }
 
@@ -3915,6 +3971,130 @@ std::string getParent(const std::string& pathStr) {
 	fs::path p(pathStr);
 	return p.parent_path().string();
 }
+
+//STD CERR REDIRECT.
+static std::wstring GetExeDirW()
+{
+	wchar_t buf[MAX_PATH]{};
+	DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
+	if (n == 0 || n >= MAX_PATH) return L".";
+	std::filesystem::path p(buf);
+	return p.parent_path().wstring();
+}
+
+static std::wstring NowYMD()
+{
+	auto now = std::chrono::system_clock::now();
+	std::time_t t = std::chrono::system_clock::to_time_t(now);
+	tm lt{};
+	localtime_s(&lt, &t);
+	wchar_t s[16];
+	swprintf_s(s, L"%04d%02d%02d", lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
+	return s;
+}
+
+static void DebugOut(const std::wstring& s)
+{
+	OutputDebugStringW((s + L"\n").c_str());
+}
+
+static bool InitStderrLogToExeFolder(std::wstring* outPath = nullptr)
+{
+	std::wstring exeDir = GetExeDirW();
+	std::wstring logDir = exeDir + L"\\log";
+
+	// 1) 폴더 생성 실패 여부 확인
+	std::error_code ec;
+	std::filesystem::create_directories(logDir, ec);
+	if (ec) {
+		DebugOut(L"[LOG] create_directories failed: " + logDir + L" ec=" + std::to_wstring(ec.value()));
+		return false;
+	}
+
+	std::wstring path = logDir + L"\\err_" + NowYMD() + L".txt";
+	if (outPath) *outPath = path;
+
+	// 2) 파일 열기 (공유 읽기 허용!)
+	HANDLE h = CreateFileW(
+		path.c_str(),
+		FILE_APPEND_DATA,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, // ✅ 다른 프로세스에서 열 수 있게
+		nullptr,
+		OPEN_ALWAYS,
+		FILE_ATTRIBUTE_NORMAL,
+		nullptr);
+
+	if (h == INVALID_HANDLE_VALUE) {
+		DWORD e = GetLastError();
+		DebugOut(L"[LOG] CreateFileW failed: " + path + L" gle=" + std::to_wstring(e));
+		return false;
+	}
+
+	// 3) "진짜로 쓰기 되는지" 먼저 강제로 한 줄 써보기 (이게 안 보이면 flush 문제가 아님)
+	{
+		const char* msg = "[LOG] init ok (WriteFile test)\r\n";
+		DWORD written = 0;
+		BOOL ok = WriteFile(h, msg, (DWORD)strlen(msg), &written, nullptr);
+		FlushFileBuffers(h);
+		if (!ok) {
+			DWORD e = GetLastError();
+			DebugOut(L"[LOG] WriteFile failed gle=" + std::to_wstring(e));
+			CloseHandle(h);
+			return false;
+		}
+	}
+
+	// 4) 이제 stderr를 이 파일로 연결
+	int fd = _open_osfhandle((intptr_t)h, _O_APPEND | _O_TEXT);
+	if (fd == -1) {
+		DebugOut(L"[LOG] _open_osfhandle failed");
+		CloseHandle(h);
+		return false;
+	}
+
+	if (_dup2(fd, _fileno(stderr)) != 0) {
+		DebugOut(L"[LOG] _dup2(stderr) failed");
+		_close(fd);
+		return false;
+	}
+	_close(fd); // stderr 쪽으로 복제됐으니 원본 fd는 닫아도 됨
+
+	// 5) iostream이 즉시 쓰도록(디버그용)
+	setvbuf(stderr, nullptr, _IONBF, 0);     // stderr 버퍼링 끔 (확인 끝나면 성능 위해 제거 가능)
+
+	DebugOut(L"[LOG] stderr redirected to: " + path);
+	return true;
+}
+
+//PREVENT MULTIPLE INSTANCE FROM SAME FOLDER
+
+// 간단하고 충분한: FNV-1a 64-bit 해시
+static uint64_t Fnv1a64(const std::wstring& s)
+{
+	const uint64_t FNV_OFFSET = 1469598103934665603ull;
+	const uint64_t FNV_PRIME = 1099511628211ull;
+
+	uint64_t h = FNV_OFFSET;
+	for (wchar_t c : s) {
+		// wchar_t를 2바이트 단위로 반영(Windows)
+		uint16_t v = static_cast<uint16_t>(c);
+		h ^= (v & 0xFF);  h *= FNV_PRIME;
+		h ^= (v >> 8);    h *= FNV_PRIME;
+	}
+	return h;
+}
+
+static std::string ToLowerNarrow(std::wstring s)
+{
+	std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) { return (wchar_t)towlower(c); });
+	// 폴더 경로는 ASCII 범위가 대부분이므로 간단 변환(필요하면 UTF-8 변환 함수 사용)
+	std::string out;
+	out.reserve(s.size());
+	for (wchar_t c : s) out.push_back((c <= 0x7F) ? (char)c : '_');
+	return out;
+}
+
+
 int main(int argc, char* argv[])
 {
 	wchar_t buf[MAX_PATH];
@@ -4027,6 +4207,179 @@ int main(int argc, char* argv[])
 
 		if (sckT.joinable()) sckT.join();
 		
+		if (proc1.joinable()) proc1.join();
+		if (proc2.joinable()) proc2.join();
+		if (proc3.joinable()) proc3.join();
+		if (proc4.joinable()) proc4.join();
+		if (proc5.joinable()) proc5.join();
+		if (proc6.joinable()) proc6.join();
+
+		if (tSave.joinable()) tSave.join();
+
+		if (RDThread1.joinable()) RDThread1.join();
+		if (RDThread2.joinable()) RDThread2.join();
+		if (RDThread3.joinable()) RDThread3.join();
+		if (RDThread4.joinable()) RDThread4.join();
+		if (RDThread5.joinable()) RDThread5.join();
+		if (RDThread6.joinable()) RDThread6.join();
+
+	}
+
+	logMessage("Program Shutting Down...");
+
+	log_running.store(false);
+	cvLog.notify_one();
+	logThread.join();
+
+	//std::cout << "Press any key to continue...";
+	//system("pause"); // Windows only
+
+	return 1;
+}
+
+int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
+{
+	wchar_t buf[MAX_PATH];
+	DWORD sz = GetModuleFileNameW(nullptr, buf, MAX_PATH);
+	if (sz > 0 && sz < MAX_PATH) {
+		std::wstring exePath(buf);
+		app_path = Utf16ToUtf8(exePath);
+	}
+
+	app_path = getParent(app_path);
+
+	std::wstring logPath;
+	bool ok = InitStderrLogToExeFolder(&logPath);
+
+	if (ok) {
+		std::fprintf(stderr, "App started (stderr)\r\n");
+		std::fflush(stderr);
+	}
+	else {
+		// 여기로 오면: 경로/권한/실행 위치 문제일 확률 큼
+		OutputDebugStringW(L"[LOG] InitStderrLogToExeFolder FAILED\n");
+	}
+
+	std::wstring dir = GetExeDirW();
+
+	// trailing slash 통일
+	if (!dir.empty() && (dir.back() == L'\\' || dir.back() == L'/')) dir.pop_back();
+
+	// 대소문자 무시 위해 소문자화(Windows 경로는 보통 case-insensitive)
+	std::wstring dirLower = dir;
+	std::transform(dirLower.begin(), dirLower.end(), dirLower.begin(), [](wchar_t c) { return (wchar_t)towlower(c); });
+
+	uint64_t h = Fnv1a64(dirLower);
+
+	char name[128];
+	// 같은 폴더에서만 막으면 보통 Local\로도 되지만, 세션/스케줄러까지 고려하면 Global\이 안전
+	sprintf_s(name, "Global\\MyApp_Folder_%016llX", (unsigned long long)h);
+
+	HANDLE mutex = CreateMutexA(nullptr, TRUE, name);
+	if (!mutex) {
+		std::cerr << "CreateMutex failed: " << GetLastError() << std::endl;
+		return 1;
+	}
+	if (GetLastError() == ERROR_ALREADY_EXISTS) {
+		std::cerr << "Another instance is already running (same folder)." << std::endl;
+		CloseHandle(mutex);
+		return 1;
+	}
+
+	SetUnhandledExceptionFilter(MyUnhandledExceptionFilter);
+
+	//std::cout << "LSTP CPS Application" << std::endl;
+
+	parseAppName(app_path);
+
+	appName = appID + "_v" + program_version;
+	//std::cout << "App: " << appName << "\n";
+
+	std::thread logThread(logWriterThread);
+
+	logMessage(appName + " Starting!");
+	logMessage(app_path);
+
+	signal(SIGINT, my_handler);
+	//std::set_terminate(unHandledExceptionHandler);
+
+	parseINI(app_path);
+	parseIPINI(app_path);
+
+	if (DEBUG_WITH_FILES || DEBUG_BATCH_JOB)
+	{
+		CPS_Processing_Debug();
+	}
+	else if (MODE_DEBUG)
+	{
+		logMessage("Debug Mode running.. Testing for onnx.");
+
+		//CURRENT_SENSOR_POSITION = "REAR_LEFT";
+
+		DEBUG_IMG_PATH = DEBUG_SAMPLE_JOB + "/Image";
+		DEBUG_PLY_PATH = DEBUG_SAMPLE_JOB + "/Depth";
+
+		DEBUG_IMG_FILES = getAllFiles(DEBUG_IMG_PATH, ".jpg");
+		DEBUG_PLY_FILES = getAllFiles(DEBUG_PLY_PATH, ".pcd");
+
+		DEBUG_MAX_INDEX = (DEBUG_IMG_FILES.size() < DEBUG_PLY_FILES.size()) ? DEBUG_IMG_FILES.size() : DEBUG_PLY_FILES.size();
+		DEBUG_CURRENT_INDEX = 0;
+
+		/*
+		demo_img = cv::imread("20250302_041440_568_TMini_Image.jpg", cv::IMREAD_COLOR);
+
+		pcl::PointCloud<pcl::PointXYZ>::Ptr pointCloud = std::make_shared<pcl::PointCloud <pcl::PointXYZ>>();
+		if (pcl::io::loadPLYFile<pcl::PointXYZ>("20250302_041440_568_TMini_Depth.pcd", *pointCloud) == -1)
+		{
+			std::cout << std::string("Couldn't read file by PLY ") << std::endl;
+			//return false;
+		}
+
+		demo_ply->points.resize(pointCloud->points.size());
+
+		std::transform(pointCloud->points.begin(), pointCloud->points.end(), demo_ply->points.begin(),
+			[](pcl::PointXYZ val) { return pcl::PointXYZ(val.x * 1000, val.y * 1000, val.z * 1000); });
+		*/
+		//std::thread sckT(start_server);
+
+		//need to specify and enable connection.
+		//current_lane_ip = IP_ADDRESSES[0];
+
+		//trigger tmini setup and stream.
+		//tmini_ctrl_flag = true;
+		//cond_tmini_ctrl.notify_one();
+
+		//std::thread tProc(processingThread, std::ref(detector));
+		std::thread tSave(data_save_thread);
+
+		//tProc.join();
+		tSave.join();
+		//sckT.join();
+	}
+	else
+	{
+		std::thread sckT(start_server);
+
+		std::thread proc1(CPS_Processing_Thread, 1);
+		std::thread proc2(CPS_Processing_Thread, 2);
+		std::thread proc3(CPS_Processing_Thread, 3);
+		std::thread proc4(CPS_Processing_Thread, 4);
+		std::thread proc5(CPS_Processing_Thread, 5);
+		std::thread proc6(CPS_Processing_Thread, 6);
+
+		std::thread RDThread1(RDWriterThread, 1);
+		std::thread RDThread2(RDWriterThread, 2);
+		std::thread RDThread3(RDWriterThread, 3);
+		std::thread RDThread4(RDWriterThread, 4);
+		std::thread RDThread5(RDWriterThread, 5);
+		std::thread RDThread6(RDWriterThread, 6);
+
+		std::thread tSave(data_save_thread);
+
+		logMessage("CPS Threads all running");
+
+		if (sckT.joinable()) sckT.join();
+
 		if (proc1.joinable()) proc1.join();
 		if (proc2.joinable()) proc2.join();
 		if (proc3.joinable()) proc3.join();
