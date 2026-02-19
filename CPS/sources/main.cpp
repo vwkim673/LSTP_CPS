@@ -140,7 +140,7 @@ namespace fs = std::filesystem;
 *	Added CLPS OK (chassis-container separation detection logic)
 */
 
-const std::string program_version = "1.4R1";
+const std::string program_version = "1.5";
 
 struct bbx
 {
