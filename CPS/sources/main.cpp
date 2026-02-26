@@ -2875,6 +2875,7 @@ int CPS_ProcessFrame_20260202(pcl::PointCloud<pcl::PointXYZ>::Ptr input, bool is
 	//Setting detector parameters.
 	//chassisDetector[LaneNumber - 1].setParams(ROI_X_Min, ROI_X_Max, ROI_Y_Min, ROI_Y_Max, ROI_Z_Min, ROI_Z_Max, 5, 200.f);
 
+
 	float chassisDistance = chassisDetector[LaneNumber - 1].detectChassisDistance(input);
 
 
@@ -3128,6 +3129,8 @@ void CPS_Processing_Thread(const int LaneNumber)
 											pDataHandler[procIndex]->generatePointCloud(pointCloud);
 											pDataHandler[procIndex]->transformPointCloud(pointCloud);
 
+											//logMessage(logHeader + "Point Cloud generated from data handler. Point count: " + std::to_string(pointCloud.size()));
+
 											auto intensityMap = pDataHandler[procIndex]->getIntensityMap();
 
 											auto iW = pDataHandler[procIndex]->getWidth();
@@ -3138,7 +3141,7 @@ void CPS_Processing_Thread(const int LaneNumber)
 
 											cv::cvtColor(im3, grayToClr, cv::COLOR_GRAY2BGR);
 
-											auto pclPointCloud = makePCL_PointCloud(pointCloud);
+											pclPointCloud = makePCL_PointCloud(pointCloud);
 											if (pclPointCloud == NULL)
 											{
 												logMessage(logHeader + "[TMini-Data-Stream] Failed to create PCL Point Cloud from data handler. -- nullptr!");
@@ -3148,10 +3151,12 @@ void CPS_Processing_Thread(const int LaneNumber)
 										}
 										catch (const std::exception& e)
 										{
+											logMessage(logHeader + "[TMini-Data-Stream] Failed to create PCL Point Cloud from data handler. -- Exception: " + std::string(e.what()));
 											std::cerr << logHeader << "Failed to make data from sensor: " << e.what() << std::endl;
 										}
 										catch (...)
 										{
+											logMessage(logHeader + "[TMini-Data-Stream] Failed to create PCL Point Cloud from data handler. -- Unknown Exception");
 											std::cerr << logHeader << "Unknown Error from making data from sensor" << std::endl;
 										}
 
