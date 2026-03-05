@@ -140,7 +140,7 @@ namespace fs = std::filesystem;
 *	Added CLPS OK (chassis-container separation detection logic)
 */
 
-const std::string program_version = "1.5";
+const std::string program_version = "1.6";
 
 struct bbx
 {
@@ -348,40 +348,86 @@ bool dataConnected[6] = { false, false, false, false, false, false };
 
 bool saveFlag = false;
 
-class ThreadSafeQueue
+//Save Update 2026.03.04
+struct SaveTask
 {
+	cv::Mat oImage;
+	pcl::PointCloud<pcl::PointXYZ>::ConstPtr cloud; //pointer not value
+	bool isLeftSensor;
+	int procIndex;
+	std::string msg;
+	std::chrono::system_clock::time_point frameTime;
+
+	SaveTask() = default;
+
+	// Constructor matching the usage: SaveTask(img, res_img, pcPointCloud, true, std::move(msg), ts);
+	SaveTask(const cv::Mat& oImg,
+		const pcl::PointCloud<pcl::PointXYZ>::ConstPtr& cld,
+		bool isLeftSens,
+		int procIx,
+		std::string&& message,
+		std::chrono::system_clock::time_point time)
+		: oImage(oImg.clone()),
+		cloud(cld),
+		isLeftSensor(isLeftSens),
+		procIndex(procIx),
+		msg(std::move(message)),
+		frameTime(time)
+	{
+	}
+};
+
+class ThreadSafeQueue {
 private:
-	std::queue <std::tuple<cv::Mat, pcl::PointCloud<pcl::PointXYZ>, bool, int, std::string, std::chrono::system_clock::time_point>> queue;
-	std::mutex mtx;
+	std::queue<SaveTask> q;
+	mutable std::mutex mtx;
 	std::condition_variable cv;
+	bool stopping = false;
 
 public:
-	void push(std::tuple<cv::Mat, pcl::PointCloud<pcl::PointXYZ>, bool, int, std::string, std::chrono::system_clock::time_point> value) {
-		std::lock_guard<std::mutex> lock(mtx);
-		queue.push(value);
-		cv.notify_one(); // Notify the consumer
+	void push(SaveTask&& task) {
+		{
+			std::lock_guard<std::mutex> lock(mtx);
+			q.push(std::move(task));
+		}
+		cv.notify_one();
 	}
 
-	// Pop element from the queue (blocks if empty)
-	std::tuple<cv::Mat, pcl::PointCloud<pcl::PointXYZ>, bool, int, std::string, std::chrono::system_clock::time_point> pop() {
+	// Blocks until an item exists OR stop() is called.
+	bool pop(SaveTask& out) {
 		std::unique_lock<std::mutex> lock(mtx);
-		cv.wait(lock, [this] { return !queue.empty(); }); // Wait until queue is non-empty
-		std::tuple<cv::Mat, pcl::PointCloud<pcl::PointXYZ>, bool, int, std::string, std::chrono::system_clock::time_point> value = queue.front();
-		queue.pop();
-		return value;
+		cv.wait(lock, [&] { return stopping || !q.empty(); });
+		if (stopping && q.empty()) return false;
+		out = std::move(q.front());
+		q.pop();
+		return true;
 	}
 
-	int GetQueueLen()
-	{
+	// Optional: batch drain
+	bool try_pop(SaveTask& out) {
 		std::lock_guard<std::mutex> lock(mtx);
-		return queue.size();
+		if (q.empty()) return false;
+		out = std::move(q.front());
+		q.pop();
+		return true;
+	}
+
+	void stop() {
+		{
+			std::lock_guard<std::mutex> lock(mtx);
+			stopping = true;
+		}
+		cv.notify_all();
+	}
+
+	size_t size() const {
+		std::lock_guard<std::mutex> lock(mtx);
+		return q.size();
 	}
 
 	void clear() {
 		std::lock_guard<std::mutex> lock(mtx);
-		while (!queue.empty()) {
-			queue.pop();
-		}
+		while (!q.empty()) q.pop();
 	}
 };
 
@@ -1790,7 +1836,8 @@ bool save_to_drive(bool isLeftSensor, int procIndex, cv::Mat oImage, pcl::PointC
 {
 	try 
 	{
-		auto baseFolder = saveBaseName;// cpsSaveFolderName[procIndex];
+		auto baseFolder = app_path + "/CPS";// saveBaseName;// cpsSaveFolderName[procIndex];
+		createDirectory_ifexists(app_path + "/CPS");
 
 		auto laneNum = procIndex + 1;
 
@@ -1835,71 +1882,61 @@ bool save_to_drive(bool isLeftSensor, int procIndex, cv::Mat oImage, pcl::PointC
 void data_save_thread()
 {
 	logMessage("Data Logging Thread Activated");
-	try
+
+	SaveTask task;
+	while (logging_running.load())
 	{
-		while (logging_running.load())
+		// Blocks when empty; wakes on push(); exits cleanly on tsq.stop()
+		if (!tsq.pop(task)) break;
+
+		try
 		{
-			//Safe blocking op.
-			std::unique_lock<std::mutex> lock(mutex_logging);
-			bool res = cond_logging.wait_for(lock,
-				std::chrono::seconds(3600),
-				[]() { return saveFlag; });
-
-			//purposely woken up.
-			int proc_count = 5;
-			if (res)
-			{
-				while (saveFlag)
-				{
-					try
-					{
-						if (tsq.GetQueueLen() > 0)
-						{
-							//in blocked state until item is placed in queue.
-							auto dataTup = tsq.pop();
-
-							cv::Mat oImage; cv::Mat resImage; pcl::PointCloud<pcl::PointXYZ> pointCloud;
-							bool isLeftSensor = false; std::string saveBaseName;
-							int procIndex = -1;
-
-							oImage = std::get<0>(dataTup);
-							pointCloud = std::get<1>(dataTup);
-							isLeftSensor = std::get<2>(dataTup);
-							procIndex = std::get<3>(dataTup);
-							saveBaseName = std::get<4>(dataTup);
-							auto frameTime = std::get<5>(dataTup);
-
-							bool save_res = save_to_drive(isLeftSensor, procIndex, oImage, pointCloud, saveBaseName, frameTime);
-							if (!save_res) logMessage("Failed to save data to drive!");
-							else logMessage("[Data-Save-Thread] Data saved successfully for " + time_as_name(frameTime) + ", Lane-" + std::to_string(procIndex + 1));
-							//do not hug the process.
-							std::this_thread::sleep_for(std::chrono::milliseconds(25));
-						}
-					}
-					catch (std::exception& ex)
-					{
-						logMessage("[Data-Save-Thread] " + std::string(ex.what()));
-						std::this_thread::sleep_for(std::chrono::milliseconds(10));
-					}
-					catch (...)
-					{
-						logMessage("[Data-Save-Thread] Unknown Exception!");
-						std::this_thread::sleep_for(std::chrono::milliseconds(10));
-					}
-				}
+			// cloud is a pointer; dereference only when calling save
+			if (!task.cloud) {
+				logMessage("[Data-Save-Thread] Null cloud pointer, skipping.");
+				continue;
 			}
+
+			bool ok = save_to_drive(
+				task.isLeftSensor,
+				task.procIndex,
+				task.oImage,
+				*task.cloud,
+				task.msg,
+				task.frameTime
+			);
+
+			if (!ok)
+				logMessage("[Data-Save-Thread] Failed to save data to drive!");
+			// Consider rate-limiting success logs if high FPS
+			// else logMessage("[Data-Save-Thread] Saved: " + task.msg);
+		}
+		catch (const std::exception& ex)
+		{
+			logMessage(std::string("[Data-Save-Thread] ") + ex.what());
+		}
+		catch (...)
+		{
+			logMessage("[Data-Save-Thread] Unknown Exception!");
 		}
 
-		logMessage("Data Logging Thread Deactivated");
+		// Optional: batch-drain a few queued items to reduce lock wakeups
+		for (int i = 0; i < 5 && logging_running.load(); ++i) {
+			SaveTask t2;
+			if (!tsq.try_pop(t2)) break;
+
+			try {
+				if (!t2.cloud) continue;
+				bool ok = save_to_drive(t2.isLeftSensor, t2.procIndex, t2.oImage, *t2.cloud, t2.msg, t2.frameTime);
+				if (!ok) logMessage("[Data-Save-Thread] Failed to save data to drive!");
+			}
+			catch (...) {
+				logMessage("[Data-Save-Thread] Exception while batch saving.");
+			}
+		}
 	}
-	catch (std::exception& ex)
-	{
-		logMessage("[Data-Save-Thread] " + std::string(ex.what()));
-	}
-	catch (...)
-	{
-		logMessage("[Data-Save-Thread] Unknown Exception!");
-	}	
+
+	logMessage("Data Logging Thread Deactivated");
 }
 
 void clear_proc_status(int procNum)
@@ -3319,9 +3356,8 @@ void CPS_Processing_Thread(const int LaneNumber)
 										if (saveEnable)
 										{
 											//Push to save queue.
-											auto dataTup = std::tuple<cv::Mat, pcl::PointCloud<pcl::PointXYZ>, bool, int, std::string, std::chrono::system_clock::time_point>(grayToClr, *pclPointCloud, isLeftSensor, procIndex, saveFolder_fix, last_frame_get_time);
-											tsq.push(dataTup);
-
+											SaveTask dataTask(grayToClr, pclPointCloud, isLeftSensor, procIndex, std::move(saveFolder_fix), last_frame_get_time);
+											tsq.push(std::move(dataTask));
 											//logMessage("Saving to push?");
 										}
 
