@@ -936,6 +936,10 @@ std::string makeJobFolderName(int laneNumber)
 	std::string baseDir = "CPS";
 	createDirectory_ifexists(baseDir);
 
+	//LaneNumber here.
+	baseDir += "/Lane_" + std::to_string(laneNumber);
+	createDirectory_ifexists(baseDir);
+
 	std::string job_info = baseDir + "/" + print_time() + std::string("_");
 	job_info.append("CPS_");
 	
@@ -1836,13 +1840,8 @@ bool save_to_drive(bool isLeftSensor, int procIndex, cv::Mat oImage, pcl::PointC
 {
 	try 
 	{
-		auto baseFolder = app_path + "/CPS";// saveBaseName;// cpsSaveFolderName[procIndex];
-		createDirectory_ifexists(app_path + "/CPS");
-
+		auto baseFolder = saveBaseName;
 		auto laneNum = procIndex + 1;
-
-		baseFolder += "/Lane" + std::to_string(laneNum);
-		createDirectory_ifexists(baseFolder);
 
 		if (isLeftSensor)
 		{
