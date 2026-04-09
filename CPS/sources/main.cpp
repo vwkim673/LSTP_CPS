@@ -140,7 +140,7 @@ namespace fs = std::filesystem;
 *	Added CLPS OK (chassis-container separation detection logic)
 */
 
-const std::string program_version = "1.6";
+const std::string program_version = "1.7";
 
 struct bbx
 {
@@ -207,6 +207,7 @@ int visionary_version_[4]{ 0 };
 char block_n_[5]{};
 char* block_;
 int tzms_version_;
+int block_number;
 
 char* sendBuffer_;
 char sendBuf_[DEFAULT_SENDLEN] = {};
@@ -944,8 +945,9 @@ std::string makeJobFolderName(int laneNumber)
 	job_info.append("CPS_");
 	
 	//TODO: Block Number
+	job_info.append("B" + std::to_string(block_number) + "_");
 
-	job_info.append(std::to_string(laneNumber));
+	job_info.append("L" + std::to_string(laneNumber));
 	createDirectory_ifexists(job_info);
 
 	return job_info;
@@ -1132,6 +1134,18 @@ void parseCommand(char recvbuf[])
 
 			}
 			Active_Job_Lane = temp_active_lane_.to_ulong();
+		}
+
+		//block number
+		{
+			std::bitset<8> byte7(recvBuf[7]);
+			std::bitset<8> byte8(recvBuf[8]);
+			std::bitset<16> temp_block_number_ = concat(byte7, byte8);
+			if (temp_block_number_.to_ulong() != block_number)
+			{
+				logMessage("Block Number Changed from " + std::to_string(block_number) + " to " + std::to_string(temp_block_number_.to_ulong()));
+			}
+			block_number = temp_block_number_.to_ulong();
 		}
 		
 		{
@@ -1865,9 +1879,11 @@ bool save_to_drive(bool isLeftSensor, int procIndex, cv::Mat oImage, pcl::PointC
 		std::string pos = "RL";
 		if (!isLeftSensor) pos = "RR";
 
-		if (!oImage.empty()) cv::imwrite(SaveImageDir + "/" + timeNow + "_CPS_" + pos + + "_LANE" + std::to_string(laneNum) + "_Image.jpg", oImage);
-		std::string plyFilePath = SaveDepthDir + "/" + timeNow + "_CPS_" + pos + + "_LANE" + std::to_string(laneNum) + "_Depth.pcd";
+		if (!oImage.empty()) cv::imwrite(SaveImageDir + "/" + timeNow + "_CPS_" + pos + "_B" + std::to_string(block_number) + "_LANE" + std::to_string(laneNum) + "_Image.jpg", oImage);
+		std::string plyFilePath = SaveDepthDir + "/" + timeNow + "_CPS_" + pos + "_B" + std::to_string(block_number) + "_LANE" + std::to_string(laneNum) + "_Depth.pcd";
 		if (pointCloud.points.size() > 0) pcl::io::savePCDFileBinaryCompressed(plyFilePath.c_str(), pointCloud);
+
+		//logMessage("Saved data to drive: " + baseFolder + " (Image: " + (oImage.empty() ? "No" : "Yes") + ", Points: " + std::to_string(pointCloud.points.size()) + ")");
 		
 		return true;
 	}
@@ -1886,8 +1902,10 @@ void data_save_thread()
 	while (logging_running.load())
 	{
 		// Blocks when empty; wakes on push(); exits cleanly on tsq.stop()
-		if (!tsq.pop(task)) break;
-
+		if (!tsq.pop(task)) {
+			logMessage("[Data-Save-Thread] Queue stopped, exiting thread.");
+			break;
+		}
 		try
 		{
 			// cloud is a pointer; dereference only when calling save
@@ -3355,9 +3373,10 @@ void CPS_Processing_Thread(const int LaneNumber)
 										if (saveEnable)
 										{
 											//Push to save queue.
-											SaveTask dataTask(grayToClr, pclPointCloud, isLeftSensor, procIndex, std::move(saveFolder_fix), last_frame_get_time);
+											std::string path_copy = saveFolder_fix;
+											SaveTask dataTask(grayToClr, pclPointCloud, isLeftSensor, procIndex, std::move(path_copy), last_frame_get_time);
 											tsq.push(std::move(dataTask));
-											//logMessage("Saving to push?");
+											//logMessage("Pushed frame: " + time_up_to_millseconds(last_frame_get_time));
 										}
 
 										//For Checking.
