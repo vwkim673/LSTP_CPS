@@ -1122,6 +1122,12 @@ void parseCommand(char recvbuf[])
 			{
 				logMessage("Active Job Lane Changed from " + std::to_string(Active_Job_Lane) + " to " + std::to_string(temp_active_lane_.to_ulong()));
 
+				if (temp_active_lane_.to_ulong() < 1 || temp_active_lane_.to_ulong() > 6)
+				{
+					logMessage("Invalid Active Job Lane: " + std::to_string(temp_active_lane_.to_ulong()));
+					return;
+				}
+
 				//reset here
 				CPS_Lane_Completed[temp_active_lane_.to_ulong() - 1] = false;
 
